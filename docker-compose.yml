@@ -1,0 +1,148 @@
+version: '3.8'
+
+services:
+  # =========================================
+  # CyberGuard Pro - Backend FastAPI
+  # =========================================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cyberguard_backend
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=mysql+aiomysql://cyber:${DB_PASS:-cyberguard2024}@mysql:3306/cyberguard
+      - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=${SECRET_KEY:-super-secret-key-change-in-prod-master2024}
+      - SHODAN_API_KEY=${SHODAN_API_KEY:-}
+      - VT_API_KEY=${VT_API_KEY:-}
+      - HIBP_API_KEY=${HIBP_API_KEY:-}
+      - GSB_API_KEY=${GSB_API_KEY:-}
+      - ENVIRONMENT=development
+    volumes:
+      - ./backend:/app
+      - ./reports:/app/reports
+      - ./uploads:/app/uploads
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - cyberguard_net
+    restart: unless-stopped
+
+  # =========================================
+  # CyberGuard Pro - Frontend React
+  # =========================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: cyberguard_frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+      - VITE_WS_URL=ws://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+    networks:
+      - cyberguard_net
+    restart: unless-stopped
+
+  # =========================================
+  # MySQL 8.0 (MySQL Workbench compatible)
+  # =========================================
+  mysql:
+    image: mysql:8.0
+    container_name: cyberguard_mysql
+    environment:
+      MYSQL_DATABASE: cyberguard
+      MYSQL_USER: cyber
+      MYSQL_PASSWORD: ${DB_PASS:-cyberguard2024}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASS:-root_cyberguard2024}
+      MYSQL_CHARSET: utf8mb4
+      MYSQL_COLLATION: utf8mb4_unicode_ci
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./backend/db/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "3306:3306" # Port standard MySQL Workbench
+    command: >
+      --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --default-authentication-plugin=mysql_native_password
+    healthcheck:
+      test: [ "CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "cyber", "-pcyberguard2024" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cyberguard_net
+    restart: unless-stopped
+
+  # =========================================
+  # Redis (Cache + WebSocket Pub/Sub)
+  # =========================================
+  redis:
+    image: redis:7-alpine
+    container_name: cyberguard_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    networks:
+      - cyberguard_net
+    restart: unless-stopped
+
+  # =========================================
+  # Nginx Reverse Proxy
+  # =========================================
+  nginx:
+    image: nginx:alpine
+    container_name: cyberguard_nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - cyberguard_net
+    restart: unless-stopped
+
+  # =========================================
+  # Pentest Container - Nmap
+  # =========================================
+  nmap_container:
+    image: instrumentisto/nmap:latest
+    container_name: cyberguard_nmap
+    stdin_open: true
+    tty: true
+    networks:
+      - pentest_net
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    profiles:
+      - pentest
+
+volumes:
+  mysql_data:
+  redis_data:
+
+
+networks:
+  cyberguard_net:
+    driver: bridge
+  pentest_net:
+    driver: bridge
+    internal: true
